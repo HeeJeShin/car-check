@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { Injectable, NotFoundException, OnApplicationBootstrap } from "@nestjs/common";
 import { PUBLIC_STATUSES } from "../issues/issues.service";
 import { PrismaService } from "../prisma/prisma.service";
+import { CarSearch } from "./car-search";
 import { CreateCarModelDto } from "./dto/create-car-model.dto";
 import { EV_CHECKS } from "./ev-checks";
 import { GENERAL_CHECKS } from "./general-checks";
@@ -9,8 +10,17 @@ import { TRANSMISSION_GUIDE, driveSteps, powertrainTips } from "./powertrain-tip
 const normalize = (s: string) => s.toLowerCase().replace(/\s/g, "");
 
 @Injectable()
-export class CarsService {
-  constructor(private readonly prisma: PrismaService) {}
+export class CarsService implements OnApplicationBootstrap {
+  /** 차종 검색용 메모리 색인 (car-search.ts) */
+  private readonly carSearch: CarSearch;
+
+  constructor(private readonly prisma: PrismaService) {
+    this.carSearch = new CarSearch(prisma);
+  }
+
+  onApplicationBootstrap() {
+    this.carSearch.warmUp();
+  }
 
   /** 관리 화면·AI 추천 연결용: 세대 전체 */
   findAll() {
@@ -62,26 +72,19 @@ export class CarsService {
     });
   }
 
-  /** 이름·별칭·세대 이름 + 연식으로 찾기. 결과가 여러 개면 화면에서 사용자에게 고르게 합니다. */
-  search(q: string, year?: number) {
-    const keyword = q.trim();
-    return this.prisma.carModel.findMany({
-      where: {
-        AND: [
-          {
-            OR: [
-              { name: { contains: keyword, mode: "insensitive" } },
-              { displayName: { contains: keyword, mode: "insensitive" } },
-              { aliases: { has: normalize(keyword) } },
-            ],
-          },
-          // 연식이 주어지면 "그 해가 판매 기간 안에 있는" 세대만. yearTo가 null이면 현재 판매 중.
-          ...(year ? [{ yearFrom: { lte: year } }, { OR: [{ yearTo: null }, { yearTo: { gte: year } }] }] : []),
-        ],
-      },
-      orderBy: { yearFrom: "asc" },
+  /**
+   * 이름·세대 이름·별칭·제조사·세대 코드 + 연식으로 찾기. 결과가 여러 개면 화면에서 사용자에게 고르게 합니다.
+   * 찾기와 순서(관련도 높은 순)는 메모리 색인이 정하고, 공개 고질병 수는 DB에서 그때그때 셉니다.
+   */
+  async search(q: string, year?: number) {
+    const ids = await this.carSearch.search(q, year);
+    if (ids.length === 0) return [];
+    const rows = await this.prisma.carModel.findMany({
+      where: { id: { in: ids } },
       include: { _count: { select: { issues: { where: { status: { in: PUBLIC_STATUSES } } } } } },
     });
+    const order = new Map(ids.map((id, i) => [id, i]));
+    return rows.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
   }
 
   /** "고질병 리포트" 화면 */
@@ -144,9 +147,9 @@ export class CarsService {
     };
   }
 
-  create(dto: CreateCarModelDto) {
+  async create(dto: CreateCarModelDto) {
     const { powertrains, aliases, ...rest } = dto;
-    return this.prisma.carModel.create({
+    const car = await this.prisma.carModel.create({
       data: {
         ...rest,
         aliases: (aliases ?? []).map(normalize),
@@ -154,6 +157,8 @@ export class CarsService {
       },
       include: { powertrains: true },
     });
+    await this.carSearch.refresh(car.id); // 저장이 끝난 뒤 검색 색인에도 반영
+    return car;
   }
 }
 
