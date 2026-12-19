@@ -188,6 +188,8 @@ pnpm test:e2e    # E2E (Playwright): 브라우저로 실제 화면을 눌러봄
 - 배포에 넣는 값은 폴더마다 로컬용 옆에 둡니다: `api/.env.render`(Render에 붙여 넣기), `web/.env.vercel`(Vercel에 붙여 넣기). 둘 다 저장소에 올라가지 않습니다(`.git/info/exclude`).
 - Render·Vercel 주소는 이름이 겹치면 뒤에 글자가 붙습니다. 짐작하지 말고 대시보드에서 복사하세요.
 - `WEB_ORIGIN`·`NEXT_PUBLIC_API_URL`은 `https://`를 포함하고 끝에 `/`를 붙이지 않습니다.
+- **정기 점검:** GitHub Actions가 평소 6시간마다(저장소 변수 `UPTIME_EVERY_HOURS`로 조절), 장애 이슈가 열려 있으면 1시간마다 화면·`/health`·검색("현대 투싼")을 확인하고, 실패하면 "장애" 라벨 이슈를 엽니다(다시 통과하면 자동으로 닫힘). 복구 순서와 방법은 [`docs/runbook.md`](docs/runbook.md).
+- **검색 되돌리기:** 새 검색(메모리 색인)이 실패하면 예전 DB 검색으로 자동 전환합니다. Render 환경변수에 `SEARCH_ENGINE=db`를 넣으면 코드 배포 없이 예전 DB 검색만 씁니다.
 - ⚠️ `db:seed`는 전부 지우고 다시 넣습니다. 운영 DB에 관리 화면에서 승인한 데이터가 생긴 뒤에는 운영 DB에 시드를 돌리지 말고 관리 화면으로 추가하세요.
 
 **처음 배포 순서** (다시 만들 때)
