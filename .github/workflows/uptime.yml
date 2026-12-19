@@ -1,0 +1,88 @@
+# 배포된 사이트를 정기적으로 확인합니다. 제가 없어도 누구나 장애를 알아채고 복구할 수 있게 하는 것이 목적입니다.
+#   주기: 평소에는 UPTIME_EVERY_HOURS(저장소 변수, 기본 6)시간마다, "장애" 이슈가 열려 있으면 복구를 빨리 알 수 있게 1시간마다.
+#   GitHub 예약 실행은 변수로 바꿀 수 없어서, 1시간마다 깨어난 뒤 이번에 돌 차례인지 먼저 봅니다(차례가 아니면 몇 초 만에 끝남).
+#   Settings → Secrets and variables → Actions → Variables에서 UPTIME_EVERY_HOURS를 1·2·3·4·6·12·24 중 하나로 바꾸면 됩니다.
+#   실패 → "장애" 라벨 이슈를 엽니다(이미 열려 있으면 댓글만). 이슈에 복구 안내(docs/runbook.md) 링크가 붙습니다.
+#   다시 정상 → 열려 있던 "장애" 이슈에 복구 시각을 남기고 닫습니다.
+# GitHub의 예약 실행은 기본 브랜치(master)에 있는 파일만 돌고, 몇 분 늦게 시작될 수 있습니다.
+name: 정기 점검
+
+on:
+  schedule:
+    - cron: "7 * * * *" # 매시 7분 (정각은 GitHub가 붐벼서 늦게 시작되는 일이 잦음)
+  workflow_dispatch: # Actions 화면에서 바로 돌려 볼 수 있게
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: 사이트 · API · 검색 확인
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # 저장소 변수(Settings → Variables)로 바꿀 수 있고, 없으면 README의 배포 주소를 씁니다.
+      API_URL: ${{ vars.API_URL || 'https://car-check-api-vfyd.onrender.com' }}
+      WEB_URL: ${{ vars.WEB_URL || 'https://car-check-fawn-zeta.vercel.app' }}
+    steps:
+      - name: 이번에 돌 차례인지
+        id: turn
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVERY: ${{ vars.UPTIME_EVERY_HOURS || '6' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --label "장애" --state open --json number --jq 'length' 2>/dev/null || echo 0)
+          hour=$(date -u +%H); hour=$((10#$hour))
+          if [ "$EVENT" = "workflow_dispatch" ] || [ "$open" != "0" ] || [ $((hour % EVERY)) -eq 0 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "이번 시간은 건너뜁니다 (${EVERY}시간마다, 열린 장애 이슈 없음)"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.turn.outputs.run == 'true'
+      - uses: actions/setup-node@v7
+        if: steps.turn.outputs.run == 'true'
+        with:
+          node-version: 22
+      - name: 점검
+        id: check
+        if: steps.turn.outputs.run == 'true'
+        env:
+          RUNBOOK_URL: ${{ github.server_url }}/${{ github.repository }}/blob/master/docs/runbook.md
+        run: node scripts/uptime-check.mjs
+        continue-on-error: true
+      - name: 장애 이슈 열기 · 닫기
+        if: steps.turn.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ steps.check.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUNBOOK_URL: ${{ github.server_url }}/${{ github.repository }}/blob/master/docs/runbook.md
+        run: |
+          gh label create "장애" --color B60205 --description "정기 점검 실패" 2>/dev/null || true
+          open=$(gh issue list --label "장애" --state open --json number --jq '.[0].number')
+          now=$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')
+          if [ "$RESULT" = "success" ]; then
+            if [ -n "$open" ]; then
+              gh issue close "$open" --comment "$now 정기 점검이 다시 통과해 닫습니다. ([실행 기록]($RUN_URL))"
+            fi
+            exit 0
+          fi
+          body="$(cat uptime-result.md)
+
+          **복구 안내:** [docs/runbook.md]($RUNBOOK_URL) · [실행 기록]($RUN_URL)"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$now 다시 실패했습니다.
+
+          $body"
+          else
+            gh issue create --title "[장애] 정기 점검 실패 ($now)" --label "장애" --body "$body"
+          fi
+          exit 1

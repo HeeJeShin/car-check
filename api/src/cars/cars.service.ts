@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException, OnApplicationBootstrap } from "@nestjs/common";
+import { Injectable, Logger, NotFoundException, OnApplicationBootstrap } from "@nestjs/common";
+import * as Sentry from "@sentry/nestjs";
 import { PUBLIC_STATUSES } from "../issues/issues.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { CarSearch } from "./car-search";
@@ -11,6 +12,7 @@ const normalize = (s: string) => s.toLowerCase().replace(/\s/g, "");
 
 @Injectable()
 export class CarsService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(CarsService.name);
   /** 차종 검색용 메모리 색인 (car-search.ts) */
   private readonly carSearch: CarSearch;
 
@@ -75,9 +77,19 @@ export class CarsService implements OnApplicationBootstrap {
   /**
    * 이름·세대 이름·별칭·제조사·세대 코드 + 연식으로 찾기. 결과가 여러 개면 화면에서 사용자에게 고르게 합니다.
    * 찾기와 순서(관련도 높은 순)는 메모리 색인이 정하고, 공개 고질병 수는 DB에서 그때그때 셉니다.
+   * 메모리 색인이 실패하면 예전 DB 검색으로 답하고 Sentry에 남깁니다. 검색이 멈추는 것보다 덜 정확한 편이 낫습니다.
+   * SEARCH_ENGINE=db면 처음부터 예전 DB 검색만 씁니다(새 검색에 문제가 있을 때 코드 배포 없이 되돌리는 스위치).
    */
   async search(q: string, year?: number) {
-    const ids = await this.carSearch.search(q, year);
+    if (process.env.SEARCH_ENGINE === "db") return this.dbSearch(q, year);
+    let ids: number[];
+    try {
+      ids = await this.carSearch.search(q, year);
+    } catch (e) {
+      this.logger.error(`메모리 검색 실패, 예전 DB 검색으로 답합니다: ${e}`);
+      Sentry.captureException(e, { tags: { feature: "car-search", fallback: "db" } });
+      return this.dbSearch(q, year);
+    }
     if (ids.length === 0) return [];
     const rows = await this.prisma.carModel.findMany({
       where: { id: { in: ids } },
@@ -85,6 +97,28 @@ export class CarsService implements OnApplicationBootstrap {
     });
     const order = new Map(ids.map((id, i) => [id, i]));
     return rows.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+  }
+
+  /** 예전 DB 검색: 이름·세대 이름 contains, 별칭 정확히 일치. 메모리 검색이 실패할 때만 씁니다. */
+  private dbSearch(q: string, year?: number) {
+    const keyword = q.trim();
+    return this.prisma.carModel.findMany({
+      where: {
+        AND: [
+          {
+            OR: [
+              { name: { contains: keyword, mode: "insensitive" } },
+              { displayName: { contains: keyword, mode: "insensitive" } },
+              { aliases: { has: normalize(keyword) } },
+            ],
+          },
+          // 연식이 주어지면 "그 해가 판매 기간 안에 있는" 세대만. yearTo가 null이면 현재 판매 중.
+          ...(year ? [{ yearFrom: { lte: year } }, { OR: [{ yearTo: null }, { yearTo: { gte: year } }] }] : []),
+        ],
+      },
+      orderBy: { yearFrom: "asc" },
+      include: { _count: { select: { issues: { where: { status: { in: PUBLIC_STATUSES } } } } } },
+    });
   }
 
   /** "고질병 리포트" 화면 */

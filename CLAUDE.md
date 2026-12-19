@@ -41,4 +41,6 @@ pnpm 워크스페이스: `api`(NestJS, Prisma, PostgreSQL), `web`(Next.js 16, Ta
 - 커밋과 푸시, 배포는 요청받을 때만 합니다.
 - `web/public/`은 코드에서 쓰지 않는 파일이라 커밋하지 않습니다.
 - 배포: 화면은 Vercel, API는 Render(`master` CI 통과 후), DB는 Neon. 마이그레이션은 API가 켜질 때 자동 적용되므로 데이터를 지우지 않는 형태로 만듭니다.
+- 정기 점검(`.github/workflows/uptime.yml`)이 평소 6시간마다(저장소 변수 `UPTIME_EVERY_HOURS`로 조절), 장애 이슈가 열려 있으면 1시간마다 화면·API·검색을 확인하고, 실패하면 "장애" 이슈를 엽니다. 복구 방법은 `docs/runbook.md`. 점검 항목이나 환경변수를 바꾸면 이 문서도 함께 고칩니다.
+- 검색이 실패하면 예전 DB 검색으로 자동 전환합니다. `SEARCH_ENGINE=db`면 예전 DB 검색만 씁니다.
 - 포트폴리오(`~/IdeaProjects/resume/portfolio/app/projects/car-check`)의 수치는 사용자 확인 후에 바꿉니다.

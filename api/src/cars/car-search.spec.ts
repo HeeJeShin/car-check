@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { GENESIS_MODELS } from "../../prisma/seed-data/genesis";
 import { HYUNDAI_MODELS } from "../../prisma/seed-data/hyundai";
 import { IMPORT_MODELS } from "../../prisma/seed-data/imports";
@@ -140,5 +140,46 @@ describe("차종 검색 (메모리 색인)", () => {
     const s = new CarSearch(prisma as unknown as PrismaService);
     await Promise.all([s.search("투싼"), s.search("k5"), s.search("g80")]);
     expect(prisma.carModel.findMany).toHaveBeenCalledTimes(1); // 세대가 500개 미만이라 한 번에 다 읽힘
+  });
+});
+
+/** 예전 DB 검색이 받는 조건(name·displayName contains, aliases has, 연식)을 흉내 내는 가짜 */
+function fakeDbSearch(rows: Row[]) {
+  type Where = { AND: [{ OR: [{ name: { contains: string } }, unknown, { aliases: { has: string } }] }, ...unknown[]] };
+  return vi.fn(async ({ where }: { where: Where }) => {
+    const k = where.AND[0].OR[0].name.contains.toLowerCase();
+    const alias = where.AND[0].OR[2].aliases.has;
+    return rows
+      .filter((r) => r.name.toLowerCase().includes(k) || r.displayName.toLowerCase().includes(k) || r.aliases.includes(alias))
+      .map((r) => ({ ...r, _count: { issues: 0 } }));
+  });
+}
+
+describe("검색이 실패할 때 (예전 DB 검색으로 전환)", () => {
+  afterEach(() => {
+    delete process.env.SEARCH_ENGINE;
+  });
+
+  it("메모리 색인을 만들지 못하면 예전 DB 검색으로 답한다", async () => {
+    const dbSearch = fakeDbSearch(SEED);
+    const findMany = vi.fn(async (args: { where: { id?: unknown } }) => {
+      if (args.where.id !== undefined) throw new Error("색인용 조회 실패");
+      return dbSearch(args as never);
+    });
+    const s = new CarsService({ carModel: { findMany } } as unknown as PrismaService);
+    const result = await s.search("투싼");
+    expect(names(result)).toEqual(expect.arrayContaining(["투싼ix", "올 뉴 투싼"]));
+  });
+
+  it("SEARCH_ENGINE=db면 메모리 색인을 만들지 않고 예전 DB 검색만 쓴다", async () => {
+    process.env.SEARCH_ENGINE = "db";
+    const dbSearch = fakeDbSearch(SEED);
+    const findMany = vi.fn(async (args: { where: { id?: unknown } }) => {
+      if (args.where.id !== undefined) throw new Error("색인을 만들면 안 됩니다");
+      return dbSearch(args as never);
+    });
+    const s = new CarsService({ carModel: { findMany } } as unknown as PrismaService);
+    expect(names(await s.search("투싼"))).toEqual(expect.arrayContaining(["투싼ix", "올 뉴 투싼"]));
+    expect(findMany).toHaveBeenCalledTimes(1);
   });
 });
